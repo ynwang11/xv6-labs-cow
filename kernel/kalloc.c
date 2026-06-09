@@ -23,6 +23,18 @@ struct {
   struct run *freelist;
 } kmem;
 
+#define PA_TO_REFINDEX(pa) ((uint64)(pa) / PGSIZE)
+#define REFCOUNT_PAGES (PHYSTOP / PGSIZE)
+int refcount[REFCOUNT_PAGES];
+
+void
+krefinc(uint64 pa)
+{
+  acquire(&kmem.lock);
+  refcount[PA_TO_REFINDEX(pa)]++;
+  release(&kmem.lock);
+}
+
 void
 kinit()
 {
@@ -47,9 +59,21 @@ void
 kfree(void *pa)
 {
   struct run *r;
+  int idx;
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
+
+  idx = PA_TO_REFINDEX(pa);
+
+  acquire(&kmem.lock);
+  if(refcount[idx] > 1){
+    refcount[idx]--;
+    release(&kmem.lock);
+    return;
+  }
+  refcount[idx] = 0;
+  release(&kmem.lock);
 
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
@@ -72,8 +96,10 @@ kalloc(void)
 
   acquire(&kmem.lock);
   r = kmem.freelist;
-  if(r)
+  if(r){
     kmem.freelist = r->next;
+    refcount[PA_TO_REFINDEX(r)] = 1;
+  }
   release(&kmem.lock);
 
   if(r)
